@@ -1,0 +1,8 @@
+[submodule "sdlctools.dev"]
+	path = sdlctools.dev
+	url = ../sdlctools.dev.git
+	branch = development
+[submodule "marketplace"]
+	path = marketplace
+	url = ../marketplace.git
+	branch = development
