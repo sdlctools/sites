@@ -1,2 +1,5 @@
 # A machine's own notes for Claude Code
 CLAUDE.local.md
+
+# The stack's PID files and logs for the main checkout's dev servers (./stack)
+.stack/
