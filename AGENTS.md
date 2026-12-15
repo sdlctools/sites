@@ -51,7 +51,7 @@ done" and "commit only when asked" lines.
 
 ## Rules that span both
 
-- **Both sites read `sdlctools/plugins` at a pinned release tag** (`v0.10.0` today: marketplace's
+- **Both sites read `sdlctools/plugins` at a pinned release tag** (`v0.11.0` today: marketplace's
   `marketplace.config.json`, sdlctools.dev's `products.config.json`). Move them together when a release lands.
 - **The recorded sessions are real Claude Code runs, masked and reviewed by the user** (marketplace's
   `content/sessions/` and `docs/sessions-review.md`; sdlctools.dev copies them byte for byte). Never add a session log
