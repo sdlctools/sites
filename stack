@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+# stack-contract: 3
+# stack: the sdlctools sites workspace's stack: both sites' Vite dev servers (sdlctools.dev, then marketplace), in the
+# main checkout or as instance N, a running copy of a checkout (an issue's worktree, a playground, a job's environment).
+#
+#   ./stack start     [--instance N|auto [--kind issue|job]]  prepare each member (node_modules, .cache, ignored
+#                                      files), sync it, start both dev servers and wait until they answer; an instance
+#                                      ends with {"instance": N, "urls": {…}} on stdout
+#   ./stack stop      [--instance N|auto]   stop both dev servers (files stay)
+#   ./stack teardown  --instance N|auto     remove what instance N made (its logs stay) and free N; refuses while a
+#                                      dev server runs. stop and teardown also run in the main checkout, for an
+#                                      orphan's N (its checkout gone), never for another existing checkout's
+#   ./stack status    [--instance N|auto]   its first line names the instance, then whether each site runs and answers
+#   ./stack bootstrap [--instance N|auto [--kind issue|job]]  prepare each member only; an instance first records N as
+#                                      this checkout's (its owner file)
+#
+# --instance auto: the N this checkout holds; in one that holds none, start and bootstrap take the lowest free N of
+# --kind's range (ISSUE_RANGE, JOB_RANGE) and record it. Stack contract 3: ./stack hands out its own numbers.
+#
+# The main checkout's verbs (stack.d/main.sh, generic: the hooks below are this workspace's part):
+#   ./stack clone <name> [--base <b>]  a playground: playground/<name> in the root and each member, its worktree, its
+#                                      instance bootstrapped
+#   ./stack discard <name> [--confirm] remove it; refused (exit 3) while it holds unpushed work
+#   ./stack update                     ff-only pull of the root and each member, install what changed, restart what
+#                                      needs it
+#
+# The values: stack.d/resources.conf; the members: stack.d/STACK.md's "Members:" line. The helpers: stack.d/lib.sh.
+# Instance N's ports start at PORT_BASE + (N - 1) x PORTS_PER_INSTANCE: offset 0 sdlctools.dev, offset 1 marketplace.
+# The main checkout's are MAIN_SDLCTOOLS_DEV_PORT (5177) and MAIN_MARKETPLACE_PORT (5176), the sites' own.
+# Instance N's home (PID files, logs, its owner file) is STACK_INSTANCE_HOME, else ~/.local/state/<NAME_PREFIX>/iN.
+# The main checkout (each member's .cache and ignored files to copy) is STACK_MAIN_CHECKOUT, else the workspace's main
+# worktree.
+# Exit 0 done; 1 a step failed; 2 refused before touching anything (a full range too); 3 teardown while a dev server
+# runs, or a bootstrap's N is another checkout's.
+
+set -euo pipefail
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+# shellcheck source=stack.d/lib.sh
+. "$HERE/stack.d/lib.sh"
+read_conf "$HERE/stack.d/resources.conf"
+STATE_DIR=$HOME/.local/state/$NAME_PREFIX
+
+usage() { log "usage: ./stack <start|stop|teardown|status|bootstrap> [--instance N|auto [--kind issue|job]] | <clone|discard> <name> | update"; exit 2; }
+VERB=${1:-}
+[ -n "$VERB" ] || usage
+shift
+INSTANCE="" KIND="" ARGS=() IN_MAIN=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --instance) [ $# -ge 2 ] || usage; INSTANCE=$2; shift 2 ;;
+    --kind) [ $# -ge 2 ] || usage; KIND=$2; shift 2 ;;
+    *) ARGS+=("$1"); shift ;;
+  esac
+done
+case $VERB in clone | discard | update) ;; *) [ ${#ARGS[@]} = 0 ] || usage ;; esac
+[ -z "$KIND" ] || [ "$INSTANCE" = auto ] || refuse "--kind goes with --instance auto"
+check_ranges
+
+# Node and Yarn from fnm: a caller may run this with a small PATH (NODE_BIN overrides).
+NODE_BIN=${NODE_BIN:-$HOME/.local/share/fnm/aliases/default/bin}
+export PATH="$NODE_BIN:$PATH"
+
+# --- the sites: one dev server per member, in start order (the Members: line's order) ----------------------------
+# A site is its member's path; its service (PID file, log, URL label) has the same name.
+SERVICES="sdlctools.dev marketplace"
+declare -A OFFSET=([sdlctools.dev]=0 [marketplace]=1)
+declare -A MAIN_PORT=([sdlctools.dev]=$MAIN_SDLCTOOLS_DEV_PORT [marketplace]=$MAIN_MARKETPLACE_PORT)
+# Ignored files a site reads, copied from the main checkout's member when it has them (mode 0600, never printed);
+# absent there, absent here, as the main checkout runs today.
+declare -A COPY_IF_PRESENT=([sdlctools.dev]=".env.local" [marketplace]="session-masks.local.yaml")
+
+if [ -n "$INSTANCE" ]; then
+  MAIN=${STACK_MAIN_CHECKOUT:-$(main_worktree "$HERE")}
+  real_dir "$MAIN" || refuse "the main checkout $MAIN is missing"
+  [ "$(readlink -f "$MAIN")" != "$HERE" ] || IN_MAIN=1
+  if [ "$INSTANCE" = auto ]; then
+    # This checkout's N: the one it holds; start and bootstrap take one when it holds none (never the main checkout).
+    [ -z "${STACK_INSTANCE_HOME+x}" ] || refuse "--instance auto with STACK_INSTANCE_HOME set: a caller that sets the home names its N"
+    INSTANCE=$(held_instance "$HERE") || exit $?
+    if [ -z "$INSTANCE" ]; then
+      case $VERB in
+        start | bootstrap)
+          [ -z "$IN_MAIN" ] || refuse "this is the main checkout: an instance runs from another checkout"
+          INSTANCE=$(auto_instance "$KIND" "$HERE") || exit $? ;;
+        status) printf 'instance: none\n'; exit 1 ;;
+        *) log "this checkout holds no instance: nothing to $VERB"; exit 0 ;;
+      esac
+    fi
+  fi
+  # An N outside the ranges whose home still has an owner is kept until its teardown.
+  [[ $INSTANCE =~ ^[1-9][0-9]{0,3}$ ]] \
+    && { in_ranges "$INSTANCE" || [ -f "${STACK_INSTANCE_HOME:-$STATE_DIR/i$INSTANCE}/owner" ]; } \
+    || refuse "--instance must be auto, or in ISSUE_RANGE $ISSUE_RANGE, PLAYGROUND_RANGE $PLAYGROUND_RANGE, JOB_RANGE $JOB_RANGE or TRIAL_RANGE $TRIAL_RANGE (got '$INSTANCE')"
+  if [ -n "${STACK_INSTANCE_HOME+x}" ]; then
+    real_dir "$STACK_INSTANCE_HOME" || refuse "STACK_INSTANCE_HOME is set but missing, empty or a symlink"
+    HOME_DIR=$STACK_INSTANCE_HOME
+  else
+    HOME_DIR=$STATE_DIR/i$INSTANCE
+  fi
+  # The main checkout runs no instance, but stops and tears down an orphan's (its checkout gone: discard's, or by
+  # hand), never another existing checkout's (refuse_others).
+  if [ -n "$IN_MAIN" ]; then
+    case $VERB in
+      stop | teardown) ;;
+      *) refuse "this is the main checkout: an instance runs from another checkout (stop and teardown of an orphan's excepted)" ;;
+    esac
+  fi
+else
+  [ "$VERB" != teardown ] || refuse "teardown is for an instance (--instance N|auto); the main checkout keeps its files"
+  HOME_DIR=$HERE/.stack
+  MAIN=$HERE
+fi
+RUN=$HOME_DIR/run
+LOGS=$HOME_DIR/logs
+
+# port_of SITE: the site's port in this checkout (the instance's block, or the main checkout's own).
+port_of() {
+  local off=${OFFSET[$1]}
+  if [ -n "$INSTANCE" ]; then echo $((PORT_BASE + (INSTANCE - 1) * PORTS_PER_INSTANCE + off))
+  else echo "${MAIN_PORT[$1]}"; fi
+}
+
+# --- the steps -----------------------------------------------------------------------------------
+
+check_host() {
+  local missing="" major
+  [ -x "$NODE_BIN/node" ] || missing+=" node"
+  [ -x "$NODE_BIN/yarn" ] || missing+=" yarn"
+  for tool in curl ss setsid tar git; do command -v "$tool" >/dev/null || missing+=" $tool"; done
+  [ -z "$missing" ] || { log "NOT DONE:$missing missing (Node 24 and Yarn 1.22 through fnm: fnm install 24 && fnm default 24, npm install -g yarn@1.22.22; curl, iproute2, util-linux, tar, git through apt)"; return 1; }
+  major=$("$NODE_BIN/node" -p 'process.versions.node.split(".")[0]')
+  [ "$major" -ge 24 ] || { log "NOT DONE: Node $major, the sync scripts need Node 24 (TypeScript run by Node): fnm install 24 && fnm default 24"; return 1; }
+}
+
+# Every site's member is checked out here (an issue's host provisions them, clone and the trial check them out).
+check_members() {
+  local s m missing=""
+  for s in $SERVICES; do [ -f "$HERE/$s/package.json" ] || missing+=" $s"; done
+  # The sites are the members: a member the stack doesn't run is a change for the next /stack:survey and /stack:build.
+  for m in $(members); do [[ " $SERVICES " == *" $m "* ]] || log "note: member $m has no dev server in this stack"; done
+  [ -z "$missing" ] || { log "NOT DONE: not checked out here:$missing (the workspace's members: git submodule update --init in this checkout)"; return 1; }
+}
+
+make_home() { mkdir -p "$RUN" "$LOGS"; chmod 700 "$HOME_DIR"; }
+
+# node_modules SITE: its own copy, installed from its own yarn.lock (a branch's lockfile never touches another
+# checkout's); again whenever yarn.lock is newer than the last install.
+node_modules() {
+  local dir=$HERE/$1
+  if [ -f "$dir/node_modules/.yarn-integrity" ] && [ "$dir/node_modules/.yarn-integrity" -nt "$dir/yarn.lock" ]; then
+    log "$1: node_modules up to date"; return 0
+  fi
+  ( cd "$dir" && yarn install --frozen-lockfile --silent --non-interactive ) >&2
+  log "$1: node_modules installed"
+}
+
+# copy_cache SITE: the main checkout's .cache (the plugins tarball unpacked, registry answers), a plain copy, never
+# hard links (the sync rewrites its files in place), and only when this checkout has none. None there: the sync
+# downloads its own.
+copy_cache() {
+  local src=$MAIN/$1/.cache dst=$HERE/$1/.cache tmp=$HERE/$1/.cache-copying.local
+  [ "$MAIN" != "$HERE" ] || return 0
+  [ ! -e "$dst" ] || return 0
+  [ -d "$src" ] || { log "$1: the main checkout has no .cache: the sync downloads its own"; return 0; }
+  rm -rf -- "$tmp"
+  cp -a -- "$src" "$tmp" && mv -- "$tmp" "$dst"
+  log "$1: .cache copied from the main checkout"
+}
+
+copy_ignored() {
+  local f=${COPY_IF_PRESENT[$1]:-}
+  [ "$MAIN" != "$HERE" ] && [ -n "$f" ] || return 0
+  [ ! -e "$HERE/$1/$f" ] || return 0
+  [ -f "$MAIN/$1/$f" ] || { log "$1: the main checkout has no $f: none here either"; return 0; }
+  install -m 600 "$MAIN/$1/$f" "$HERE/$1/$f"
+  log "$1: $f copied from the main checkout"
+}
+
+prepare() { node_modules "$1"; copy_cache "$1"; copy_ignored "$1"; }
+
+# sync SITE: the released facts into src/generated (the dev server's predev runs it again, from the warm cache);
+# here first, so a failed sync names its own step.
+sync_site() { ( cd "$HERE/$1" && yarn -s sync ) >&2; }
+
+start_site() {
+  local port
+  port=$(port_of "$1")
+  if ! alive "$1" && listening "$port"; then
+    log "$1: port $port is taken by another process: ss -ltnp 'sport = :$port'"
+    return 1
+  fi
+  launch "$1" "$HERE/$1" yarn dev --host 127.0.0.1 --port "$port" --strictPort
+}
+
+wait_site() { wait_http "$1" "http://127.0.0.1:$(port_of "$1")/" 200; }
+
+stop_all() { local s; for s in $SERVICES; do stop_svc "$s"; done; }
+
+refuse_while_running() {
+  local s
+  for s in $SERVICES; do
+    if alive "$s"; then log "refused: $s still runs (pid $(pid_of "$s")): stop it first"; exit 3; fi
+  done
+}
+
+# N is freed last: the owner file goes after everything else.
+remove_home() { rm -rf -- "$RUN"; rm -f -- "$HOME_DIR/owner"; log "teardown: done, instance $INSTANCE is free (logs kept in $LOGS)"; }
+
+# Another existing checkout's N is never torn down from here; an orphan's (its checkout gone) is, from anywhere.
+refuse_others() {
+  local owner
+  owner=$(head -1 "$HOME_DIR/owner" 2>/dev/null || true)
+  if [ -n "$owner" ] && [ -d "$owner" ] && [ "$(readlink -f "$owner")" != "$(this_checkout "$HERE")" ]; then
+    refuse "instance $INSTANCE is $owner's (its owner file): tear it down there"
+  fi
+}
+
+# --- update's hooks (stack.d/main.sh asks them): each site's dev server, in its member --------------------------
+# A site restarts for what its dev server read once at start: its dependencies, and what its sync turns into
+# src/generated (its config, its content, its scripts). Vite hot-reloads the rest, and restarts itself on its config.
+SYNC_INPUTS='^(package\.json|yarn\.lock|products\.config\.json|marketplace\.config\.json|scripts/.*|content/.*)$'
+update_needs() {
+  [[ " $SERVICES " == *" $1 "* ]] || return 0   # the root: no site's code
+  grep -qE "$SYNC_INPUTS" <<<"$2" && echo "$1"
+  return 0
+}
+update_install() {
+  [[ " $SERVICES " == *" $1 "* ]] || return 0
+  grep -qE '^(package\.json|yarn\.lock)$' <<<"$2" || return 0
+  ( cd "$HERE/$1" && yarn install --frozen-lockfile --silent --non-interactive ) && log "  $1: yarn install"
+}
+update_migrate() { return 0; }          # no data of their own
+update_running() { alive "$1"; }
+update_busy() { echo idle; return 0; }  # a dev server holds no work a restart would kill
+update_restart() { stop_svc "$1" && start_site "$1" && wait_site "$1"; }
+
+# --- the verbs -----------------------------------------------------------------------------------
+
+bootstrap_steps() {
+  local s
+  step "Check the host" check_host
+  step "Check the members" check_members
+  step "Make the home" make_home
+  for s in $SERVICES; do step "Prepare $s" prepare "$s"; done
+}
+
+case $VERB in
+  clone | discard | update)
+    # shellcheck source=stack.d/main.sh
+    . "$HERE/stack.d/main.sh"
+    main_verb "$VERB" "${ARGS[@]}"
+    exit $?
+    ;;
+  bootstrap)
+    [ -z "$INSTANCE" ] || own_instance "$HOME_DIR" "$INSTANCE" "$HERE"
+    bootstrap_steps
+    ;;
+  start)
+    [ -z "$INSTANCE" ] || own_instance "$HOME_DIR" "$INSTANCE" "$HERE"
+    bootstrap_steps
+    for s in $SERVICES; do
+      alive "$s" || step "Sync $s" sync_site "$s"
+      step "Start $s" start_site "$s"
+    done
+    for s in $SERVICES; do step "Wait for $s" wait_site "$s"; done
+    if [ -n "$INSTANCE" ]; then
+      printf '{"instance": %s, "urls": {"sdlctools.dev": "http://127.0.0.1:%s", "marketplace": "http://127.0.0.1:%s"}}\n' \
+        "$INSTANCE" "$(port_of sdlctools.dev)" "$(port_of marketplace)"
+    fi
+    ;;
+  stop)
+    [ -z "$IN_MAIN" ] || refuse_others
+    step "Stop the dev servers" stop_all
+    ;;
+  teardown)
+    refuse_others
+    refuse_while_running
+    step "Remove the instance's files" remove_home
+    ;;
+  status)
+    if [ -n "$INSTANCE" ]; then
+      printf 'instance: %s (owner: %s)\n' "$INSTANCE" "$(head -1 "$HOME_DIR/owner" 2>/dev/null || echo none)"
+    else
+      printf 'instance: main\n'
+    fi
+    rc=0
+    for s in $SERVICES; do
+      port=$(port_of "$s")
+      if alive "$s" && curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$port/"; then
+        printf '%s: running, answers on http://127.0.0.1:%s\n' "$s" "$port"
+      else
+        printf '%s: not answering (port %s)\n' "$s" "$port"
+        rc=1
+      fi
+    done
+    exit $rc
+    ;;
+  *) usage ;;
+esac
