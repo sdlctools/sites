@@ -27,9 +27,27 @@ spans the workspace.
 ## Running them
 
 Each member runs on its own (`yarn`, then `yarn dev`): sdlctools.dev on port 5177, marketplace on 5176, both with
-`strictPort`. Before calling a change done, in the member: `yarn test:run`, `yarn lint`, `yarn build` (and
-`yarn build:static` with its page check). A `./stack` for the workspace (instances for issues and playgrounds) comes
+`strictPort`. What to run after each change, and when the full checks come: *Working: test each change, commit each
+change* below. A `./stack` for the workspace (instances for issues and playgrounds) comes
 from the stack plugin's `/stack:survey` and `/stack:build`, once the workspace is onboarded in jira-sdlc.
+
+## Working: test each change, commit each change
+
+These bind in the workspace and in every member, and take precedence over a member's own "before calling a change
+done" and "commit only when asked" lines.
+
+- **After each change, run only the tests for that change**, never the whole suite. In the member:
+  `yarn test:run <its test files>` (for example `yarn test:run src/views/home/HomeMain.test.tsx`), or
+  `yarn test:run --changed` for the tests that import the uncommitted files. Both run the `pretest:run` sync first.
+  Add or update the tests the change needs, and run those.
+- **After each change, once its tests pass, commit it locally**: one commit per change, in the repository the change
+  is in (a member's files in the member, the workspace's own files in the workspace), on the current branch. Committing
+  needs no asking. **Pushing still does**, and so does opening a pull request.
+- **The whole suite comes at the end**, when the round's changes are done and before anything is pushed or a pull
+  request opened: in each member that changed, `yarn test:run`, `yarn lint` and `yarn build`, plus that member's
+  further checks (`yarn build:static` with its page check, and sdlctools.dev's `yarn check:blog-build` after a Blog
+  or build change). A fix this turns up is another change: test it, commit it. Then the workspace commits its members'
+  new pointers.
 
 ## Rules that span both
 
