@@ -145,6 +145,20 @@ none
 - Both members were on their recorded commits (`git submodule status`: no `+`), and their `development` branches
   matched origin when surveyed.
 
+## Release
+
+/stack:release's (JSW-143): the survey writes none, and keeps one it finds as it is.
+
+| Decision | Value | Why |
+| -- | -- | -- |
+| Default bump | `minor` | release-all.yml's, when a run names none (the user's decision) |
+| Members released with the workspace | `sdlctools.dev marketplace` | each one's own cut, by release-all.yml (the user's decision: both) |
+| Credential | `RELEASE_MEMBERS_TOKEN` | releasing a member pushes its release branch and opens and merges its PR in another repo, which the built-in token can't, and the release PR's checks run only with the secret (the user's decision) |
+
+Release bump: minor
+Release members: sdlctools.dev marketplace
+
 ## Changes
 
 - 2026-12-15 /stack:survey: written.
+- 2026-12-15 /stack:release: written (bump minor, members sdlctools.dev and marketplace, `RELEASE_MEMBERS_TOKEN`).
