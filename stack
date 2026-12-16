@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# stack-contract: 3
+# stack-contract: 4
 # stack: the sdlctools sites workspace's stack: both sites' Vite dev servers (sdlctools.dev, then marketplace), in the
 # main checkout or as instance N, a running copy of a checkout (an issue's worktree, a playground, a job's environment).
 #
