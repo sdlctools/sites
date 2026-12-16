@@ -172,8 +172,9 @@ none
   `src/generated/` in either. Run `yarn` (and `yarn dev` once, which syncs) in each before using the main checkout.
   Until then an instance has no `.cache/` to copy, downloads its own, and spends GitHub's anonymous allowance unless
   `GITHUB_TOKEN` is set.
-- **Neither member has its own `stack.d/stack.conf`** yet (at the commits the base records): `/stack:release` writes it
-  there, or the member's own survey. Release all refuses a member whose pinned commit records none.
+- **Each member records its own branches** in its own `stack.d/stack.conf` (`development` and `main`, written by
+  `/stack:release` on 2026-12-16 with a short `stack.d/STACK.md`). Release all reads them at the commit the workspace
+  pins, and refuses a member whose pinned commit records none.
 - `AGENTS.md` says sdlctools.dev's Pages workflow "comes back" later, but sdlctools.dev already has
   `.github/workflows/pages.yml` again (its commit `eeac791`), deploying on every push to its `main`.
 - `sdlctools.dev/CLAUDE.md` names the sibling site at `~/projects/sdlctools/sdlctools-marketplace`. In this workspace
@@ -191,7 +192,8 @@ what a Release all run takes when it names none (the user's decision). Release a
 the order is only `MEMBERS`'s). Both values are `stack.d/stack.conf`'s `RELEASE_BUMP` and `RELEASE_MEMBERS`. The
 credential is `RELEASE_MEMBERS_TOKEN`: releasing a member pushes its release branch and opens and merges its PR in
 another repo, which the built-in token can't, and the release PR's checks run only with the secret (the user's
-decision).
+decision). Each member's own `release.yml` tags the release it merges, and its branches are its own
+`stack.d/stack.conf`'s, never this one's.
 
 ## Changes
 
@@ -201,3 +203,6 @@ decision).
   (`development` and `main`, from the release workflows, the jira-sdlc config and origin) and the release's values move
   into `stack.d/stack.conf`. The plugins tag is `v0.11.0`. sdlctools.dev's sync now also reads GitHub's API, with an
   optional `GITHUB_TOKEN`.
+- 2026-12-16 /stack:release: the root's workflows were current; each member gets the contract-4 release pair (its
+  branches read from `stack.d/stack.conf`) and its own `stack.d/stack.conf` and short `stack.d/STACK.md`. The decisions
+  are unchanged.
