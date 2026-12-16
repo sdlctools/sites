@@ -15,7 +15,7 @@
 #                                      this checkout's (its owner file)
 #
 # --instance auto: the N this checkout holds; in one that holds none, start and bootstrap take the lowest free N of
-# --kind's range (ISSUE_RANGE, JOB_RANGE) and record it. Stack contract 3: ./stack hands out its own numbers.
+# --kind's range (ISSUE_RANGE, JOB_RANGE) and record it. Stack contract 4: ./stack hands out its own numbers.
 #
 # The main checkout's verbs (stack.d/main.sh, generic: the hooks below are this workspace's part):
 #   ./stack clone <name> [--base <b>]  a playground: playground/<name> in the root and each member, its worktree, its
@@ -24,7 +24,8 @@
 #   ./stack update                     ff-only pull of the root and each member, install what changed, restart what
 #                                      needs it
 #
-# The values: stack.d/resources.conf; the members: stack.d/STACK.md's "Members:" line. The helpers: stack.d/lib.sh.
+# The values: stack.d/resources.conf; the members and branches: stack.d/stack.conf (its MEMBERS, read by
+# stack.d/main.sh's members). The helpers: stack.d/lib.sh.
 # Instance N's ports start at PORT_BASE + (N - 1) x PORTS_PER_INSTANCE: offset 0 sdlctools.dev, offset 1 marketplace.
 # The main checkout's are MAIN_SDLCTOOLS_DEV_PORT (5177) and MAIN_MARKETPLACE_PORT (5176), the sites' own.
 # Instance N's home (PID files, logs, its owner file) is STACK_INSTANCE_HOME, else ~/.local/state/<NAME_PREFIX>/iN.
@@ -39,6 +40,10 @@ HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 . "$HERE/stack.d/lib.sh"
 read_conf "$HERE/stack.d/resources.conf"
 STATE_DIR=$HOME/.local/state/$NAME_PREFIX
+# The main checkout's verbs and the members (stack.conf's MEMBERS): only functions, sourced for every verb, since
+# "Check the members" reads them too.
+# shellcheck source=stack.d/main.sh
+. "$HERE/stack.d/main.sh"
 
 usage() { log "usage: ./stack <start|stop|teardown|status|bootstrap> [--instance N|auto [--kind issue|job]] | <clone|discard> <name> | update"; exit 2; }
 VERB=${1:-}
@@ -60,7 +65,7 @@ check_ranges
 NODE_BIN=${NODE_BIN:-$HOME/.local/share/fnm/aliases/default/bin}
 export PATH="$NODE_BIN:$PATH"
 
-# --- the sites: one dev server per member, in start order (the Members: line's order) ----------------------------
+# --- the sites: one dev server per member, in start order (stack.conf's MEMBERS order) ---------------------------
 # A site is its member's path; its service (PID file, log, URL label) has the same name.
 SERVICES="sdlctools.dev marketplace"
 declare -A OFFSET=([sdlctools.dev]=0 [marketplace]=1)
@@ -134,10 +139,12 @@ check_host() {
 
 # Every site's member is checked out here (an issue's host provisions them, clone and the trial check them out).
 check_members() {
-  local s m missing=""
+  local s m ms missing=""
+  # No valid stack.d/stack.conf: members refuses (exit 2), and so does this step.
+  ms=$(members) || return $?
   for s in $SERVICES; do [ -f "$HERE/$s/package.json" ] || missing+=" $s"; done
   # The sites are the members: a member the stack doesn't run is a change for the next /stack:survey and /stack:build.
-  for m in $(members); do [[ " $SERVICES " == *" $m "* ]] || log "note: member $m has no dev server in this stack"; done
+  for m in $ms; do [[ " $SERVICES " == *" $m "* ]] || log "note: member $m has no dev server in this stack"; done
   [ -z "$missing" ] || { log "NOT DONE: not checked out here:$missing (the workspace's members: git submodule update --init in this checkout)"; return 1; }
 }
 
@@ -246,8 +253,6 @@ bootstrap_steps() {
 
 case $VERB in
   clone | discard | update)
-    # shellcheck source=stack.d/main.sh
-    . "$HERE/stack.d/main.sh"
     main_verb "$VERB" "${ARGS[@]}"
     exit $?
     ;;
